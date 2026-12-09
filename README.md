@@ -2,7 +2,7 @@
 
 A first version of a transfers service: customers send USD to saved recipients, with a 3% fee (minimum USD 2.00), amounts between USD 10 and USD 1,000.
 
-So far the repo holds the database schema, seed data, reporting queries and a Spring Boot skeleton. The API is not built yet.
+So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application with the fee calculator. The API is not built yet.
 
 ## My focus
 
@@ -81,7 +81,7 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 
 - Plain SQL via `JdbcClient` instead of JPA: the domain is small, and I want the SQL for money operations to be visible. (planned)
 - Status is `VARCHAR` plus a `CHECK`, not a Postgres `ENUM` type: the list of values is easier to change. A Java enum will mirror it. (enum planned)
-- Fee and limits will be configuration (`TransferRules`). The amount range and minimum fee `CHECK`s mirror them and must be changed together. (planned)
+- The fee rules are configuration (`TransferRules`), and `sql/schema.sql` repeats the minimum amount, maximum amount and minimum fee as `CHECK` constraints, so they must be changed together (the fee rate is not in the schema).
 - Cancel will be one atomic `UPDATE ... WHERE status = 'PENDING'`, so there is no gap between checking the status and changing it. (planned)
 - The monthly totals use a half-open range (`>=` start, `<` next month's start) with the end calculated by `date_add` in Harare time, so every instant of the month is counted exactly once whatever the session time zone is.
 - A custom `/health` that checks the database, instead of Actuator: one small endpoint is all I need. (planned)
