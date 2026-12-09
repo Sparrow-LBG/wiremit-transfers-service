@@ -2,7 +2,7 @@
 
 A first version of a transfers service: customers send USD to saved recipients, with a 3% fee (minimum USD 2.00), amounts between USD 10 and USD 1,000.
 
-So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application with the fee calculator. The API is not built yet.
+So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create and fetch transfers. Cancelling and listing transfers are not built yet.
 
 ## My focus
 
@@ -23,6 +23,14 @@ I am not building a UI. Swagger UI will be the way to try the API (TODO: not add
 
 TODO: `docker compose up` (one command). There is no Compose file yet.
 
+For now, the app can be run against a throwaway PostgreSQL container (Docker must be running):
+
+```powershell
+.\mvnw.cmd spring-boot:test-run
+```
+
+It listens on port 8080. The database starts with the schema but no data (`sql/seed.sql` is not loaded), so insert a customer and a recipient before creating a transfer.
+
 Note for when it exists: the database init scripts only run on an empty volume, so `docker compose down -v` is needed to reset the data.
 
 ## How to run the tests
@@ -33,13 +41,45 @@ Docker must be running, because the tests start PostgreSQL with Testcontainers.
 .\mvnw.cmd test
 ```
 
-There are 25 tests so far:
+There are 63 tests so far:
 
 - `TransfersApplicationTests` (1): the Spring context loads.
 - `MonthBoundaryTest` (4): the start and the exclusive end of the month are taken in Harare time, not the session time zone.
 - `FeeCalculatorTest` (20): the fees in the brief, half-up rounding, the minimum fee, two decimal places, configured values and invalid amounts.
+- `ApiExceptionHandlerTest` (3): the message for a path or parameter value of the wrong type.
+- `TransferApiTest` (28): creating and fetching transfers, the amount limits, invalid input (no row is inserted) and the error shape.
+- `SchemaConstraintsTest` (7): the database itself rejects rows that break the `transfers` constraints.
 
-They do not load anything from `sql/`, so the constraints, seed data and queries are not covered by tests yet. The month-end test uses a copy of the range in `sql/queries.sql`, so the two must be changed together.
+The test database is built from `sql/schema.sql`. The seed data and queries are not covered by tests. The month-end test uses a copy of the range in `sql/queries.sql`, so the two must be changed together.
+
+## API
+
+| Request | Success | Errors |
+| --- | --- | --- |
+| `POST /transfers` | `201`, the created transfer, `Location: /transfers/{id}` | `400` |
+| `GET /transfers/{id}` | `200`, the transfer | `404`, or `400` if the id is not a number |
+
+Request body of `POST /transfers`:
+
+```json
+{"customerId": 1, "recipientId": 1, "amount": 100}
+```
+
+Response:
+
+```json
+{"id":1,"customerId":1,"recipientId":1,"amount":100.00,"fee":3.00,"total":103.00,"status":"PENDING","createdAt":"2026-12-09T23:33:22.278041Z"}
+```
+
+Errors raised inside Spring MVC use the `{status, error, message}` shape. A few container-level cases (TRACE requests and malformed URL encoding such as `/transfers/%2F`) are answered by Spring Boot or Tomcat before the application and use their own formats.
+
+Example:
+
+```json
+{"status":400,"error":"Bad Request","message":"amount must be between 10.00 and 1000.00"}
+```
+
+An unexpected error is a `500` with a generic message, and the cause is only logged.
 
 ## Database
 
@@ -79,8 +119,8 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 
 ## Design decisions
 
-- Plain SQL via `JdbcClient` instead of JPA: the domain is small, and I want the SQL for money operations to be visible. (planned)
-- Status is `VARCHAR` plus a `CHECK`, not a Postgres `ENUM` type: the list of values is easier to change. A Java enum will mirror it. (enum planned)
+- Plain SQL via `JdbcClient` instead of JPA: the domain is small, and I want the SQL for money operations to be visible.
+- Status is `VARCHAR` plus a `CHECK`, not a Postgres `ENUM` type: the list of values is easier to change. The `TransferStatus` enum mirrors it.
 - The fee rules are configuration (`TransferRules`), and `sql/schema.sql` repeats the minimum amount, maximum amount and minimum fee as `CHECK` constraints, so they must be changed together (the fee rate is not in the schema).
 - Cancel will be one atomic `UPDATE ... WHERE status = 'PENDING'`, so there is no gap between checking the status and changing it. (planned)
 - The monthly totals use a half-open range (`>=` start, `<` next month's start) with the end calculated by `date_add` in Harare time, so every instant of the month is counted exactly once whatever the session time zone is.
@@ -90,21 +130,24 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 ## Assumptions
 
 - Fees are rounded half up to 2 decimals.
-- Amounts with more than two decimal places are rejected, not rounded. The service has to do this, because `NUMERIC(12,2)` would round them silently. (planned)
+- Amounts with more than two decimal places are rejected, not rounded. The service does this, because `NUMERIC(12,2)` would round them silently. Trailing zeros do not count, so `100.500` is accepted.
 - "This month" means the current calendar month in Harare time (`Africa/Harare`):
   - Start: `date_trunc('month', now(), 'Africa/Harare')`.
   - End (not included): `date_add(<start>, interval '1 month', 'Africa/Harare')`.
   - A plain `+ interval '1 month'` is not used, because it does the month arithmetic in the session time zone and would drop the last day of the month (December's, for example) in a UTC session.
   - `date_add` needs PostgreSQL 16 or later. The project uses `postgres:16-alpine`.
 - Monthly totals include only `PENDING` and `PAID` transfers, because `FAILED` and `CANCELLED` transfers did not move money. This is a single `WHERE` line in `sql/queries.sql`, so it is easy to change.
+- An unknown customer or recipient in `POST /transfers` is a `400`, not a `404`: the resource in the URL exists, and the request body is wrong. The same applies to a recipient that belongs to another customer.
+- A fractional `customerId` or `recipientId` is rejected, not truncated.
 - The currency is USD only.
 - IDs are generated by the database.
 
 ## What is not finished
 
 - [x] Fee calculator
-- [ ] API endpoints
-- [ ] API tests
+- [x] Create and fetch a transfer, with tests
+- [ ] Cancel and list transfers, with tests
+- [ ] `/health` and Swagger UI
 - [ ] Docker
 - [ ] CI
 
@@ -112,7 +155,7 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 
 In priority order:
 
-1. Authentication: take the customer identity from a token and only let customers view or cancel their own transfers. As planned, the API will trust `customerId` from the request.
+1. Authentication: take the customer identity from a token and only let customers view or cancel their own transfers. The API trusts `customerId` from the request.
 2. `Idempotency-Key` on `POST /transfers`, so retries after a dropped connection do not create duplicates.
 3. An append-only transfer status history table, written in the same transaction as each status change.
 4. Flyway migrations for safe schema changes, and moving fees and limits into a table.
