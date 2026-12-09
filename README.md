@@ -33,10 +33,11 @@ Docker must be running, because the tests start PostgreSQL with Testcontainers.
 .\mvnw.cmd test
 ```
 
-There are 5 tests so far:
+There are 25 tests so far:
 
 - `TransfersApplicationTests` (1): the Spring context loads.
 - `MonthBoundaryTest` (4): the start and the exclusive end of the month are taken in Harare time, not the session time zone.
+- `FeeCalculatorTest` (20): the fees in the brief, half-up rounding, the minimum fee, two decimal places, configured values and invalid amounts.
 
 They do not load anything from `sql/`, so the constraints, seed data and queries are not covered by tests yet. The month-end test uses a copy of the range in `sql/queries.sql`, so the two must be changed together.
 
@@ -101,7 +102,7 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 
 ## What is not finished
 
-- [ ] Fee calculator
+- [x] Fee calculator
 - [ ] API endpoints
 - [ ] API tests
 - [ ] Docker
