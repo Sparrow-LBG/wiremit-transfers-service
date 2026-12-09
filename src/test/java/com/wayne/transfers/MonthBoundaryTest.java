@@ -25,6 +25,15 @@ class MonthBoundaryTest {
 	private static final String SESSION_MONTH_START =
 			"SELECT date_trunc('month', timestamptz '2026-12-31 22:30:00+00')";
 
+	// The month range of query (b) in sql/queries.sql, anchored on a timestamp in December 2026.
+	private static final String IS_IN_DECEMBER = """
+			SELECT CAST(:createdAt AS timestamptz)
+			           >= date_trunc('month', timestamptz '2026-12-15 12:00:00+00', 'Africa/Harare')
+			   AND CAST(:createdAt AS timestamptz)
+			           < date_add(date_trunc('month', timestamptz '2026-12-15 12:00:00+00', 'Africa/Harare'),
+			                      interval '1 month', 'Africa/Harare')
+			""";
+
 	@Autowired
 	private JdbcClient jdbcClient;
 
@@ -53,6 +62,18 @@ class MonthBoundaryTest {
 		OffsetDateTime fromHarareSession = queryTimestamp(HARARE_MONTH_START);
 
 		assertThat(fromHarareSession.toInstant()).isEqualTo(fromUtcSession.toInstant());
+	}
+
+	// December ends at 22:00 UTC on the 31st, which is midnight in Harare. A UTC session is used
+	// because adding the month there with "+ interval" would end it a day early.
+	@Test
+	void monthEndIsExclusiveAndUsesHarareTime() {
+		useSessionTimeZone("UTC");
+
+		assertThat(jdbcClient.sql(IS_IN_DECEMBER).param("createdAt", "2026-12-31 21:59:59+00")
+				.query(Boolean.class).single()).isTrue();
+		assertThat(jdbcClient.sql(IS_IN_DECEMBER).param("createdAt", "2026-12-31 22:00:00+00")
+				.query(Boolean.class).single()).isFalse();
 	}
 
 	// SET does not accept bind parameters; the zone names are constants from this class.
