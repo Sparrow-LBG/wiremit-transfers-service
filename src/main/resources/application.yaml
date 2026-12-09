@@ -1,6 +1,10 @@
 spring:
   application:
     name: transfers
+  jackson:
+    deserialization:
+      # Otherwise "customerId": 1.9 is silently read as 1.
+      accept-float-as-int: false
 
 # Business rules. sql/schema.sql repeats min-fee, min-amount and max-amount in CHECK constraints.
 transfers:
