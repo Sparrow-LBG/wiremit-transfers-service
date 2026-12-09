@@ -1,3 +1,10 @@
 spring:
   application:
     name: transfers
+
+# Business rules. sql/schema.sql repeats min-fee, min-amount and max-amount in CHECK constraints.
+transfers:
+  fee-rate: 0.03
+  min-fee: 2.00
+  min-amount: 10.00
+  max-amount: 1000.00
