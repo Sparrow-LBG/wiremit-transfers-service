@@ -2,7 +2,7 @@
 
 A first version of a transfers service: customers send USD to saved recipients, with a 3% fee (minimum USD 2.00), amounts between USD 10 and USD 1,000.
 
-So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create and fetch transfers. Cancelling and listing transfers are not built yet.
+So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers. The health check, Swagger UI, Docker setup and CI are not built yet.
 
 ## My focus
 
@@ -41,13 +41,13 @@ Docker must be running, because the tests start PostgreSQL with Testcontainers.
 .\mvnw.cmd test
 ```
 
-There are 63 tests so far:
+There are 84 tests so far:
 
 - `TransfersApplicationTests` (1): the Spring context loads.
 - `MonthBoundaryTest` (4): the start and the exclusive end of the month are taken in Harare time, not the session time zone.
 - `FeeCalculatorTest` (20): the fees in the brief, half-up rounding, the minimum fee, two decimal places, configured values and invalid amounts.
 - `ApiExceptionHandlerTest` (3): the message for a path or parameter value of the wrong type.
-- `TransferApiTest` (28): creating and fetching transfers, the amount limits, invalid input (no row is inserted) and the error shape.
+- `TransferApiTest` (49): creating, fetching, cancelling and listing transfers, ten simultaneous cancels, the amount limits, invalid input (no row is inserted) and the error shape.
 - `SchemaConstraintsTest` (7): the database itself rejects rows that break the `transfers` constraints.
 
 The test database is built from `sql/schema.sql`. The seed data and queries are not covered by tests. The month-end test uses a copy of the range in `sql/queries.sql`, so the two must be changed together.
@@ -58,6 +58,8 @@ The test database is built from `sql/schema.sql`. The seed data and queries are 
 | --- | --- | --- |
 | `POST /transfers` | `201`, the created transfer, `Location: /transfers/{id}` | `400` |
 | `GET /transfers/{id}` | `200`, the transfer | `404`, or `400` if the id is not a number |
+| `PATCH /transfers/{id}/cancel` | `200`, the cancelled transfer | `404`, `409`, or `400` if the id is not a number |
+| `GET /customers/{id}/transfers` | `200`, an array of transfers | `404`, or `400` for a bad `status` or id |
 
 Request body of `POST /transfers`:
 
@@ -70,6 +72,10 @@ Response:
 ```json
 {"id":1,"customerId":1,"recipientId":1,"amount":100.00,"fee":3.00,"total":103.00,"status":"PENDING","createdAt":"2026-12-09T23:33:22.278041Z"}
 ```
+
+Only a `PENDING` transfer can be cancelled. Cancelling a transfer that does not exist is a `404`. Cancelling one that exists but is `PAID`, `FAILED` or already `CANCELLED` is a `409`, and the message gives its current status.
+
+`GET /customers/{id}/transfers` returns that customer's transfers, newest first, and `[]` if there are none. The optional `status` parameter filters them. It must be exactly `PENDING`, `PAID`, `FAILED` or `CANCELLED` (case-sensitive); anything else, including an empty value, is a `400` that lists the allowed values.
 
 Errors raised inside Spring MVC use the `{status, error, message}` shape. A few container-level cases (TRACE requests and malformed URL encoding such as `/transfers/%2F`) are answered by Spring Boot or Tomcat before the application and use their own formats.
 
@@ -122,7 +128,7 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 - Plain SQL via `JdbcClient` instead of JPA: the domain is small, and I want the SQL for money operations to be visible.
 - Status is `VARCHAR` plus a `CHECK`, not a Postgres `ENUM` type: the list of values is easier to change. The `TransferStatus` enum mirrors it.
 - The fee rules are configuration (`TransferRules`), and `sql/schema.sql` repeats the minimum amount, maximum amount and minimum fee as `CHECK` constraints, so they must be changed together (the fee rate is not in the schema).
-- Cancel will be one atomic `UPDATE ... WHERE status = 'PENDING'`, so there is no gap between checking the status and changing it. (planned)
+- Cancel is one atomic `UPDATE ... WHERE status = 'PENDING'`, so there is no gap between checking the status and changing it. Only when no row changes is the transfer read, to choose between `404` and `409`.
 - The monthly totals use a half-open range (`>=` start, `<` next month's start) with the end calculated by `date_add` in Harare time, so every instant of the month is counted exactly once whatever the session time zone is.
 - A custom `/health` that checks the database, instead of Actuator: one small endpoint is all I need. (planned)
 - Timeouts, with no retries or circuit breaker: the only dependency is one database. (planned)
@@ -146,7 +152,7 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 
 - [x] Fee calculator
 - [x] Create and fetch a transfer, with tests
-- [ ] Cancel and list transfers, with tests
+- [x] Cancel and list transfers, with tests
 - [ ] `/health` and Swagger UI
 - [ ] Docker
 - [ ] CI
@@ -162,3 +168,4 @@ In priority order:
 5. KYC and payout details: verification status, payout method and normalised phone numbers. I would deliberately leave out national ID numbers, as they are sensitive data.
 6. Other source currencies: store the source currency, source amount and FX rate on each transfer.
 7. Mutation testing (PIT), starting with the fee calculator.
+8. Pagination: there is no pagination, so the list endpoint returns all of a customer's transfers.
