@@ -2,7 +2,7 @@
 
 A first version of a transfers service: customers send USD to saved recipients, with a 3% fee (minimum USD 2.00), amounts between USD 10 and USD 1,000.
 
-So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers, with a health check and Swagger UI. It runs with Docker Compose, and there is a GitHub Actions workflow that has not yet run on GitHub.
+So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers, with a health check and Swagger UI. It runs with Docker Compose, and GitHub Actions runs the tests and builds the image.
 
 ## My focus
 
@@ -243,7 +243,7 @@ The queries:
 - [x] Cancel and list transfers, with tests
 - [x] `/health`, database outage handling, timeouts and Swagger UI
 - [x] Docker image and Docker Compose
-- [ ] CI: `.github/workflows/ci.yml` runs `./mvnw -B verify` and then builds the image on every push and pull request. It passes `actionlint`, but has not yet run on GitHub
+- [x] CI: `.github/workflows/ci.yml` runs `./mvnw -B verify` and then builds the image on every push and pull request
 
 ## What I would do next
 
