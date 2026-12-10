@@ -7,9 +7,15 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch or pull request cancels the run it replaces.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -25,9 +31,56 @@ jobs:
   image:
     needs: test
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # Built to prove the Dockerfile works. Nothing is pushed.
-      - run: docker build -t transfers:${{ github.sha }} .
+      - run: docker build -t transfers:ci .
+      # trivy-action and Trivy releases were compromised in March 2026 (GHSA-69fq-xp46-6x23).
+      # Both versions here are later releases; check the advisories before changing them.
+      - name: Scan the image for fixable HIGH and CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          version: v0.76.2
+          image-ref: transfers:ci
+          scanners: vuln
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          format: table
+          # 1 fails the job on a finding; 0 only reports it.
+          exit-code: "1"
+
+  smoke:
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start the stack
+        run: |
+          cp .env.example .env
+          docker compose up -d --build --wait
+      # Customer 1 and recipient 1 come from sql/seed.sql.
+      - name: Call the API
+        run: |
+          # check METHOD PATH EXPECTED_STATUS [JSON_BODY]
+          check() {
+            status=$(curl -sS --max-time 15 -o response.txt -w '%{http_code}' \
+              -X "$1" "http://localhost:8080$2" -H 'Content-Type: application/json' ${4:+-d "$4"})
+            echo "$1 $2 -> $status (expected $3)"
+            cat response.txt
+            echo
+            [ "$status" = "$3" ]
+          }
+          check GET /health 200
+          check POST /transfers 201 '{"customerId":1,"recipientId":1,"amount":100}'
+          check POST /transfers 400 '{"customerId":1,"recipientId":1,"amount":9.99}'
+      - name: Show logs and stop the stack
+        if: always()
+        run: |
+          docker compose logs --tail 100 || true
+          docker compose down -v
