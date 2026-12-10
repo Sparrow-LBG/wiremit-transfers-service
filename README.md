@@ -260,7 +260,7 @@ The queries:
 - [x] `/health`, database outage handling, timeouts and Swagger UI
 - [x] Docker image and Docker Compose
 - [x] CI: tests and image build on every push and pull request
-- [ ] CI: the image scan and the smoke test are in the workflow but have not yet run on GitHub
+- [x] CI: image vulnerability scan and Compose smoke test
 
 ## What I would do next
 
