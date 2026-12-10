@@ -41,6 +41,11 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 		return error(HttpStatus.NOT_FOUND, ex.getMessage());
 	}
 
+	@ExceptionHandler(ConflictException.class)
+	ResponseEntity<Object> handleConflict(ConflictException ex) {
+		return error(HttpStatus.CONFLICT, ex.getMessage());
+	}
+
 	@ExceptionHandler(Exception.class)
 	ResponseEntity<Object> handleUnexpected(Exception ex) {
 		log.error("Unexpected error", ex);

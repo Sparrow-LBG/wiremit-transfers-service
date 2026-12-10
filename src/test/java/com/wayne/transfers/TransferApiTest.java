@@ -2,7 +2,14 @@ package com.wayne.transfers;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import com.jayway.jsonpath.JsonPath;
@@ -11,7 +18,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
 import org.junit.jupiter.params.provider.CsvSource;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
+import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
@@ -24,11 +33,13 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.hamcrest.Matchers.contains;
 import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.params.provider.Arguments.arguments;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -42,6 +53,7 @@ class TransferApiTest {
 
 	// setUp restarts the identity sequences, so these ids are the same in every test.
 	private static final long TENDAI = 1;
+	private static final long RUDO = 2;
 	private static final long TENDAIS_RECIPIENT = 1;
 	private static final long RUDOS_RECIPIENT = 2;
 
@@ -177,18 +189,21 @@ class TransferApiTest {
 				.andExpect(jsonPath("$.message").value("id must be a number"));
 	}
 
-	// The catch-all handler for 500 must not swallow the statuses Spring MVC already gets right.
+	// The next three: the catch-all handler for 500 must not swallow the statuses Spring MVC already gets right.
 	@Test
-	void keepsTheStatusOfAWrongMethodPathOrContentType() throws Exception {
-		mockMvc.perform(get("/transfers"))
-				.andExpect(status().isMethodNotAllowed())
-				.andExpect(jsonPath("$.error").value("Method Not Allowed"));
-		mockMvc.perform(get("/no-such-path"))
-				.andExpect(status().isNotFound())
-				.andExpect(jsonPath("$.error").value("Not Found"));
-		mockMvc.perform(post("/transfers").contentType(MediaType.TEXT_PLAIN).content("100"))
-				.andExpect(status().isUnsupportedMediaType())
-				.andExpect(jsonPath("$.error").value("Unsupported Media Type"));
+	void answersAWrongMethodWithTheUsualErrorShape() throws Exception {
+		expectErrorShape(mockMvc.perform(get("/transfers")), 405, "Method Not Allowed");
+	}
+
+	@Test
+	void answersAnUnsupportedContentTypeWithTheUsualErrorShape() throws Exception {
+		expectErrorShape(mockMvc.perform(post("/transfers").contentType(MediaType.TEXT_PLAIN).content("100")),
+				415, "Unsupported Media Type");
+	}
+
+	@Test
+	void answersAnUnknownPathWithTheUsualErrorShape() throws Exception {
+		expectErrorShape(mockMvc.perform(get("/no-such-path")), 404, "Not Found");
 	}
 
 	// A client that does not accept JSON still gets the error as JSON, with the right status.
@@ -228,6 +243,187 @@ class TransferApiTest {
 				.andExpect(content().json("""
 						{"status":500,"error":"Internal Server Error","message":"unexpected error"}
 						""", JsonCompareMode.STRICT));
+	}
+
+	@Test
+	void cancelsAPendingTransfer() throws Exception {
+		long id = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-01T10:00:00Z");
+
+		cancel(id)
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$.id").value(id))
+				.andExpect(jsonPath("$.status").value("CANCELLED"))
+				.andExpect(content().string(containsString("\"total\":103.00")));
+
+		assertThat(statusOf(id)).isEqualTo("CANCELLED");
+	}
+
+	@Test
+	void answersConflictWhenATransferIsCancelledTwice() throws Exception {
+		long id = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-01T10:00:00Z");
+
+		cancel(id).andExpect(status().isOk());
+		cancel(id)
+				.andExpect(status().isConflict())
+				.andExpect(jsonPath("$.message").value("transfer 1 is CANCELLED and cannot be cancelled"));
+	}
+
+	@ParameterizedTest
+	@EnumSource(names = { "PAID", "FAILED", "CANCELLED" })
+	void refusesToCancelATransferThatIsNotPending(TransferStatus current) throws Exception {
+		long id = insertTransfer(TENDAI, current, "2026-03-01T10:00:00Z");
+
+		cancel(id)
+				.andExpect(status().isConflict())
+				.andExpect(content().json("""
+						{"status":409,"error":"Conflict","message":"transfer 1 is %s and cannot be cancelled"}
+						""".formatted(current), JsonCompareMode.STRICT));
+
+		assertThat(statusOf(id)).isEqualTo(current.name());
+	}
+
+	@Test
+	void answersNotFoundWhenCancellingAMissingTransfer() throws Exception {
+		cancel(99)
+				.andExpect(status().isNotFound())
+				.andExpect(jsonPath("$.message").value("transfer 99 not found"));
+	}
+
+	@Test
+	void rejectsANonNumericIdWhenCancelling() throws Exception {
+		mockMvc.perform(patch("/transfers/abc/cancel"))
+				.andExpect(status().isBadRequest())
+				.andExpect(jsonPath("$.message").value("id must be a number"));
+	}
+
+	@Test
+	void letsOnlyOneOfTenSimultaneousCancelsSucceed() throws Exception {
+		long id = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-01T10:00:00Z");
+		int requests = 10;
+		CountDownLatch ready = new CountDownLatch(requests);
+		CountDownLatch start = new CountDownLatch(1);
+		List<Integer> codes = new ArrayList<>();
+
+		try (ExecutorService executor = Executors.newFixedThreadPool(requests)) {
+			List<Future<Integer>> responses = new ArrayList<>();
+			for (int i = 0; i < requests; i++) {
+				responses.add(executor.submit(() -> {
+					ready.countDown();
+					start.await();
+					return cancel(id).andReturn().getResponse().getStatus();
+				}));
+			}
+			// Every thread is waiting at the latch before any request is sent.
+			assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+			start.countDown();
+			for (Future<Integer> response : responses) {
+				codes.add(response.get(30, TimeUnit.SECONDS));
+			}
+		}
+
+		assertThat(codes).containsExactlyInAnyOrder(200, 409, 409, 409, 409, 409, 409, 409, 409, 409);
+		assertThat(statusOf(id)).isEqualTo("CANCELLED");
+	}
+
+	// The rows are inserted out of date order, so ordering by id alone would not pass. The last two share a time.
+	@Test
+	void listsACustomersTransfersNewestFirst() throws Exception {
+		long middle = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-02T10:00:00Z");
+		long oldest = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-01T10:00:00Z");
+		long tiedFirst = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-03T10:00:00Z");
+		long tiedSecond = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-03T10:00:00Z");
+
+		list(TENDAI)
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$[*].id")
+						.value(contains((int) tiedSecond, (int) tiedFirst, (int) middle, (int) oldest)));
+	}
+
+	@ParameterizedTest
+	@EnumSource
+	void listsOnlyTheRequestedStatus(TransferStatus wanted) throws Exception {
+		for (TransferStatus each : TransferStatus.values()) {
+			insertTransfer(TENDAI, each, "2026-03-01T10:00:00Z");
+		}
+
+		mockMvc.perform(get("/customers/{id}/transfers", TENDAI).param("status", wanted.name()))
+				.andExpect(status().isOk())
+				.andExpect(jsonPath("$[*].status").value(contains(wanted.name())));
+	}
+
+	// Only the exact names count, so lower case and an empty value are invalid too.
+	@ParameterizedTest
+	@ValueSource(strings = { "DONE", "pending", "" })
+	void rejectsAnUnknownStatusAndListsTheAllowedOnes(String sent) throws Exception {
+		mockMvc.perform(get("/customers/{id}/transfers", TENDAI).param("status", sent))
+				.andExpect(status().isBadRequest())
+				.andExpect(content().json("""
+						{"status":400,"error":"Bad Request",
+						 "message":"status must be one of PENDING, PAID, FAILED, CANCELLED"}
+						""", JsonCompareMode.STRICT));
+	}
+
+	@Test
+	void answersNotFoundForTheTransfersOfAnUnknownCustomer() throws Exception {
+		list(99)
+				.andExpect(status().isNotFound())
+				.andExpect(jsonPath("$.message").value("customer 99 not found"));
+	}
+
+	@Test
+	void returnsAnEmptyListForACustomerWithNoTransfers() throws Exception {
+		insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-01T10:00:00Z");
+
+		list(RUDO)
+				.andExpect(status().isOk())
+				.andExpect(content().json("[]", JsonCompareMode.STRICT));
+	}
+
+	@Test
+	void neverListsAnotherCustomersTransfers() throws Exception {
+		long tendais = insertTransfer(TENDAI, TransferStatus.PENDING, "2026-03-01T10:00:00Z");
+		long rudos = insertTransfer(RUDO, TransferStatus.PENDING, "2026-03-02T10:00:00Z");
+
+		list(TENDAI).andExpect(jsonPath("$[*].id").value(contains((int) tendais)));
+		list(RUDO).andExpect(jsonPath("$[*].id").value(contains((int) rudos)));
+	}
+
+	private ResultActions cancel(long id) throws Exception {
+		return mockMvc.perform(patch("/transfers/{id}/cancel", id));
+	}
+
+	private ResultActions list(long customerId) throws Exception {
+		return mockMvc.perform(get("/customers/{id}/transfers", customerId));
+	}
+
+	private static void expectErrorShape(ResultActions response, int code, String error) throws Exception {
+		response.andExpect(status().is(code))
+				.andExpect(content().contentType(MediaType.APPLICATION_JSON))
+				.andExpect(jsonPath("$.length()").value(3))
+				.andExpect(jsonPath("$.status").value(code))
+				.andExpect(jsonPath("$.error").value(error))
+				.andExpect(jsonPath("$.message").isNotEmpty());
+	}
+
+	// setUp gives each customer one recipient, with the same id as the customer.
+	private long insertTransfer(long customerId, TransferStatus status, String createdAt) {
+		return jdbcClient.sql("""
+				INSERT INTO transfers (customer_id, recipient_id, amount, fee, total, status, created_at)
+				VALUES (:customerId, :customerId, 100.00, 3.00, 103.00, :status, CAST(:createdAt AS TIMESTAMPTZ))
+				RETURNING id
+				""")
+				.param("customerId", customerId)
+				.param("status", status.name())
+				.param("createdAt", createdAt)
+				.query(Long.class)
+				.single();
+	}
+
+	private String statusOf(long id) {
+		return jdbcClient.sql("SELECT status FROM transfers WHERE id = :id")
+				.param("id", id)
+				.query(String.class)
+				.single();
 	}
 
 	private ResultActions create(String body) throws Exception {

@@ -1,6 +1,8 @@
 package com.wayne.transfers;
 
 import java.math.BigDecimal;
+import java.sql.Types;
+import java.util.List;
 import java.util.Optional;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -41,6 +43,32 @@ public class TransferRepository {
 				.param("id", id)
 				.query(Transfer.class)
 				.optional();
+	}
+
+	// One statement, so the status cannot change between checking it and writing it. Empty when no row matched.
+	public Optional<Transfer> cancel(long id) {
+		return jdbcClient.sql("""
+				UPDATE transfers SET status = 'CANCELLED'
+				WHERE id = :id AND status = 'PENDING'
+				RETURNING %s
+				""".formatted(COLUMNS))
+				.param("id", id)
+				.query(Transfer.class)
+				.optional();
+	}
+
+	// A null status means all of them. The id breaks ties between equal timestamps.
+	public List<Transfer> findByCustomer(long customerId, TransferStatus status) {
+		return jdbcClient.sql("""
+				SELECT %s FROM transfers
+				WHERE customer_id = :customerId
+				  AND (CAST(:status AS VARCHAR) IS NULL OR status = :status)
+				ORDER BY created_at DESC, id DESC
+				""".formatted(COLUMNS))
+				.param("customerId", customerId)
+				.param("status", status == null ? null : status.name(), Types.VARCHAR)
+				.query(Transfer.class)
+				.list();
 	}
 
 	public boolean customerExists(long id) {

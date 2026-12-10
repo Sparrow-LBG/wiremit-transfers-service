@@ -2,6 +2,10 @@ package com.wayne.transfers;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.util.Arrays;
+import java.util.List;
+import java.util.Optional;
+import java.util.stream.Collectors;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -42,6 +46,35 @@ public class TransferService {
 	public Transfer findById(long id) {
 		return repository.findById(id)
 				.orElseThrow(() -> new NotFoundException("transfer " + id + " not found"));
+	}
+
+	public Transfer cancel(long id) {
+		Optional<Transfer> cancelled = repository.cancel(id);
+		if (cancelled.isPresent()) {
+			return cancelled.get();
+		}
+		// Nothing changed: either there is no such transfer (findById throws) or it is not pending.
+		Transfer transfer = findById(id);
+		throw new ConflictException("transfer " + id + " is " + transfer.status() + " and cannot be cancelled");
+	}
+
+	// status is the raw query parameter, null when there is none.
+	public List<Transfer> findByCustomer(long customerId, String status) {
+		TransferStatus filter = status == null ? null : parseStatus(status);
+		if (!repository.customerExists(customerId)) {
+			throw new NotFoundException("customer " + customerId + " not found");
+		}
+		return repository.findByCustomer(customerId, filter);
+	}
+
+	private static TransferStatus parseStatus(String value) {
+		try {
+			return TransferStatus.valueOf(value);
+		}
+		catch (IllegalArgumentException ex) {
+			String allowed = Arrays.stream(TransferStatus.values()).map(Enum::name).collect(Collectors.joining(", "));
+			throw new BadRequestException("status must be one of " + allowed);
+		}
 	}
 
 	// Returns the amount at scale 2.
