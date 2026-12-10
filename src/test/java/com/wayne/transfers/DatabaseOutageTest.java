@@ -27,6 +27,8 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.wayne.transfers.repository.TransferRepository;
+
 // The failures are faked, to check how each exception is mapped. UnreachableDatabaseTest uses a real one.
 @Import(TestcontainersConfiguration.class)
 @SpringBootTest

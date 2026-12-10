@@ -1,4 +1,4 @@
-package com.wayne.transfers;
+package com.wayne.transfers.service;
 
 import java.math.BigDecimal;
 
@@ -10,6 +10,8 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import com.wayne.transfers.config.TransferRules;
 
 class FeeCalculatorTest {
 

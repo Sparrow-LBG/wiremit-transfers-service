@@ -1,9 +1,11 @@
-package com.wayne.transfers;
+package com.wayne.transfers.service;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 
 import org.springframework.stereotype.Component;
+
+import com.wayne.transfers.config.TransferRules;
 
 @Component
 public class FeeCalculator {

@@ -1,4 +1,4 @@
-package com.wayne.transfers;
+package com.wayne.transfers.repository;
 
 import java.math.BigDecimal;
 import java.sql.Types;
@@ -7,6 +7,9 @@ import java.util.Optional;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+
+import com.wayne.transfers.model.Transfer;
+import com.wayne.transfers.model.TransferStatus;
 
 // query(Transfer.class) maps columns to the record by name: customer_id fills customerId.
 @Repository

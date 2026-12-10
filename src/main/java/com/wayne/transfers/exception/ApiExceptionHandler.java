@@ -1,4 +1,4 @@
-package com.wayne.transfers;
+package com.wayne.transfers.exception;
 
 import java.util.stream.Collectors;
 
@@ -31,7 +31,7 @@ public class ApiExceptionHandler extends ResponseEntityExceptionHandler {
 
 	private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
-	record ApiError(int status, String error, String message) {
+	public record ApiError(int status, String error, String message) {
 	}
 
 	@ExceptionHandler(BadRequestException.class)

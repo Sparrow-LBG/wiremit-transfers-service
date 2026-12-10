@@ -1,4 +1,4 @@
-package com.wayne.transfers;
+package com.wayne.transfers.model;
 
 import java.math.BigDecimal;
 import java.time.OffsetDateTime;

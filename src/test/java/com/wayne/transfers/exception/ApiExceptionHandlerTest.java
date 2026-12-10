@@ -1,4 +1,4 @@
-package com.wayne.transfers;
+package com.wayne.transfers.exception;
 
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -16,7 +16,7 @@ class ApiExceptionHandlerTest {
 	@CsvSource({
 			"id,     long,                              id must be a number",
 			"id,     java.lang.Long,                    id must be a number",
-			"status, com.wayne.transfers.TransferStatus, parameter 'status' has an invalid value" })
+			"status, com.wayne.transfers.model.TransferStatus, parameter 'status' has an invalid value" })
 	void saysANumberIsNeededOnlyWhenTheTypeIsANumber(String name, Class<?> requiredType, String message) {
 		TypeMismatchException mismatch = new TypeMismatchException("abc", requiredType);
 		mismatch.initPropertyName(name);

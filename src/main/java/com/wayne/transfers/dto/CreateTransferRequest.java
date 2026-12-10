@@ -1,4 +1,4 @@
-package com.wayne.transfers;
+package com.wayne.transfers.dto;
 
 import java.math.BigDecimal;
 
