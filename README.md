@@ -1,133 +1,136 @@
 # wiremit-transfers-service
 
-A first version of a transfers service: customers send USD to saved recipients, with a 3% fee (minimum USD 2.00), amounts between USD 10 and USD 1,000.
+A REST service that lets customers send USD to saved recipients, with a 3% fee (minimum USD 2.00) and amounts between USD 10 and USD 1,000. It creates, fetches, cancels and lists transfers, and is built with Java 21, Spring Boot and PostgreSQL.
 
-So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers, with a health check and Swagger UI. It runs with Docker Compose, and GitHub Actions runs the tests and builds the image.
-
-## My focus
-
-I am focusing on backend and DevOps, my strongest areas: validation, data integrity, tests, Docker and CI.
-
-I am not building a UI. Swagger UI is the way to try the API.
-
-## Tech stack
-
-- Java 21
-- Spring Boot 4.2.0 (Web MVC, Validation, JDBC)
-- Maven, with the wrapper
-- PostgreSQL
-- Spring JDBC (`JdbcClient`, no JPA)
-- springdoc-openapi 3.2.1 (Swagger UI)
-- Testcontainers (PostgreSQL, `postgres:16-alpine`)
-- Docker and Docker Compose
-
-## How to run
+## Quick start
 
 You need Docker with Compose, and port 8080 free.
 
 ```sh
-cp .env.example .env        # then change POSTGRES_PASSWORD
+git clone https://github.com/Sparrow-LBG/wiremit-transfers-service.git
+cd wiremit-transfers-service
+cp .env.example .env
 docker compose up --build
 ```
-
-This builds the API image and starts it with PostgreSQL. The API starts once the database is healthy, and a new database is loaded with `sql/schema.sql` and `sql/seed.sql`. The database port is not published to the host.
 
 - Swagger UI: <http://localhost:8080/swagger-ui.html>
 - OpenAPI spec: <http://localhost:8080/v3/api-docs>
 - Health check: <http://localhost:8080/health>
 
-### Stop and reset
+To reset the database to the seed data, run `docker compose down -v` and start again.
+
+## Try it
+
+These are for a POSIX shell, with the service running on a fresh database. In PowerShell, use "Try it out" in Swagger UI instead.
+
+Create a transfer: expect `201`, a fee of 3.00, a total of 103.00 and status `PENDING`.
 
 ```sh
-docker compose down         # stop, keeping the data
-docker compose down -v      # stop and delete the data
+curl -i -X POST http://localhost:8080/transfers -H 'Content-Type: application/json' -d '{"customerId":1,"recipientId":1,"amount":100}'
 ```
 
-The database init scripts only run on an empty volume. To reseed, or after changing the schema, the seed data or the `POSTGRES_*` values, run `docker compose down -v` and start again.
+Send an amount below the limit: expect `400`.
 
-### Environment variables
-
-Compose reads these from `.env`, which is not committed.
-
-| Variable | Required | Purpose |
-| --- | --- | --- |
-| `POSTGRES_DB` | yes | Database name |
-| `POSTGRES_USER` | yes | Database user |
-| `POSTGRES_PASSWORD` | yes | Database password |
-| `SPRINGDOC_API_DOCS_ENABLED` | no (`true`) | `false` turns off the OpenAPI spec |
-| `SPRINGDOC_SWAGGER_UI_ENABLED` | no (`true`) | `false` turns off Swagger UI |
-
-Compose passes the first three to the API as `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`. Set those directly to run the application without Compose.
-
-**Swagger in production:** set both `SPRINGDOC` variables to `false`, or put the docs behind authentication.
-
-### Container setup
-
-- Two build stages: a JDK image builds the jar, and a JRE image runs it as a non-root user. Image tags for Java are exact versions; PostgreSQL is `postgres:16-alpine`.
-- The API has a 512 MB memory limit, and the Java heap may use up to 75% of it. The database has no limit.
-- The API's filesystem is read-only apart from `/tmp`, all Linux capabilities are dropped and `no-new-privileges` is set.
-
-### Without Compose
-
-The app can also run against a throwaway PostgreSQL container (Docker must be running):
-
-```powershell
-.\mvnw.cmd spring-boot:test-run
+```sh
+curl -i -X POST http://localhost:8080/transfers -H 'Content-Type: application/json' -d '{"customerId":1,"recipientId":1,"amount":9.99}'
 ```
 
-This database starts with the schema but no data, so insert a customer and a recipient before creating a transfer.
+Cancel the transfer you created: expect `200` and status `CANCELLED`. Its id is 11 on a fresh database; change the URL if yours differs.
+
+```sh
+curl -i -X PATCH http://localhost:8080/transfers/11/cancel
+```
+
+List the customer's pending transfers: expect `200` with one seeded transfer (id 5), and not the cancelled one.
+
+```sh
+curl -i 'http://localhost:8080/customers/1/transfers?status=PENDING'
+```
+
+## My focus
+
+Backend and DevOps, because that is where I am strongest.
+A money service depends on correct amounts, database constraints that hold and a setup anyone can run.
+There is no frontend; Swagger UI is the way to explore the API.
 
 ## How to run the tests
 
-Docker must be running, because the tests start PostgreSQL with Testcontainers.
+Docker must be running.
 
 ```sh
-./mvnw verify               # PowerShell: .\mvnw.cmd verify
+./mvnw verify
 ```
 
-There are 98 tests:
+In PowerShell:
 
-- `TransfersApplicationTests` (1): the Spring context loads.
-- `MonthBoundaryTest` (4): the start and the exclusive end of the month are taken in Harare time, not the session time zone.
-- `FeeCalculatorTest` (20): the fees in the brief, half-up rounding, the minimum fee, two decimal places, configured values and invalid amounts.
-- `ApiExceptionHandlerTest` (3): the message for a path or parameter value of the wrong type.
-- `TransferApiTest` (49): creating, fetching, cancelling and listing transfers, ten simultaneous cancels, the amount limits, invalid input (no row is inserted) and the error shape.
-- `SchemaConstraintsTest` (7): the database itself rejects rows that break the `transfers` constraints.
-- `HealthTest` (1): `/health` is `200` when the database answers.
-- `DatabaseOutageTest` (6): every endpoint turns each of the three database exceptions into a `503` with no internal details. The failures are faked.
-- `UnreachableDatabaseTest` (1): with nothing listening on the database port, `/health` is a `503` within 10 seconds.
-- `DatabaseTimeoutsTest` (4): the timeouts reach the pool, the driver and `JdbcClient`.
-- `ApiDocumentationTest` (2): the OpenAPI spec lists the five paths and Swagger UI is served.
+```powershell
+.\mvnw.cmd verify
+```
 
-The test database is built from `sql/schema.sql`. The seed data and queries are not covered by tests. The month-end test uses a copy of the range in `sql/queries.sql`, so the two must be changed together.
+## Project layout
 
-## Continuous integration
+```text
+sql/                              schema.sql, seed.sql, queries.sql
+src/main/java/com/wayne/transfers/
+  controller/ service/ repository/ model/ dto/ exception/ config/
+src/test/java/com/wayne/transfers/  tests, using PostgreSQL in Testcontainers
+Dockerfile
+docker-compose.yml
+.env.example
+.github/workflows/ci.yml
+```
 
-`.github/workflows/ci.yml` runs on every push and pull request, with read-only repository access and no secrets of its own. A newer push to the same branch cancels the run it replaces, and every job has a time limit.
+## Design decisions
 
-| Job | What it does |
-| --- | --- |
-| `test` | Runs `./mvnw -B verify` |
-| `image` | After `test`: builds the image and scans it with Trivy. Nothing is pushed |
-| `smoke` | After `test`: starts the Compose stack from a clean checkout with `.env.example`, then expects `200` from `/health`, `201` for a valid transfer and `400` for an invalid amount. The logs are printed and the stack removed even if a step fails |
+- Plain SQL through `JdbcClient`, not JPA: the domain is small and the SQL for money operations stays visible.
+- Status is `VARCHAR` with a `CHECK`, not a PostgreSQL `ENUM`, so the list of values is easier to change.
+- Fee rules are configuration (`TransferRules`); the amount limits and minimum fee are repeated as `CHECK` constraints, so change both together.
+- The database itself stops a transfer from using another customer's recipient, through a composite foreign key.
+- Cancel is one atomic `UPDATE ... WHERE status = 'PENDING'`, leaving no gap between checking and changing the status.
+- A small custom `/health` that queries the database, instead of Actuator.
+- Database timeouts, with no retries or circuit breaker: the only dependency is one database.
 
-The Trivy scan **fails the job on any HIGH or CRITICAL vulnerability that has a fix available**, in the base image or in a Maven dependency. Vulnerabilities with no fix yet are ignored. A newly published vulnerability can therefore fail a build with no code change. To make the scan report-only, set `exit-code: "0"` in the `image` job.
+## Assumptions
 
-CI installs the Trivy binary, whose download is checked by checksum but not by signature.
+- The only currency is USD.
+- Fees are rounded half up to 2 decimals.
+- Amounts with more than two decimal places are rejected, not rounded; trailing zeros do not count, so `100.500` is accepted.
+- "This month" is the calendar month in `Africa/Harare`, whatever the session time zone; its end uses `date_add` (PostgreSQL 16 or later), because `+ interval '1 month'` can drop the last day.
+- Monthly totals count only `PENDING` and `PAID` transfers, because `FAILED` and `CANCELLED` ones moved no money.
+- In `POST /transfers`, an unknown customer or recipient, or another customer's recipient, is a `400`, not a `404`: the request body is wrong.
+- A fractional `customerId` or `recipientId` is rejected, not truncated.
 
-The runtime image runs `apk upgrade`, which trades reproducible builds for patched Alpine packages: two builds of the same commit can contain different package versions.
+## Status and known limits
 
-## API
+Everything in the brief is done. Known limits:
+
+- No authentication: the API trusts the `customerId` in the request, and anyone can view or cancel any transfer.
+- No pagination: the list endpoint returns all of a customer's transfers.
+- No idempotency key: retrying a create request can make a duplicate transfer.
+
+## What I would do next
+
+1. Authentication: take the customer identity from a token and limit viewing and cancelling to their own transfers.
+2. An `Idempotency-Key` on `POST /transfers`.
+3. An append-only status history table, written in the same transaction as each status change.
+4. Flyway migrations, and moving fees and limits into a table.
+5. KYC and payout details (verification status, payout method, normalised phone numbers), deliberately without national ID numbers.
+6. Other source currencies: store the source currency, source amount and FX rate on each transfer.
+
+Also: mutation testing (PIT), pagination, Dependabot, an SBOM for each image, base images pinned by digest and updated automatically, and publishing the image to a registry.
+
+## Reference
+
+<details>
+<summary>API endpoints and behaviour</summary>
 
 | Request | Success | Errors |
 | --- | --- | --- |
-| `POST /transfers` | `201`, the created transfer, `Location: /transfers/{id}` | `400` |
+| `POST /transfers` | `201`, the created transfer, `Location: /transfers/{id}` | `400`, or `415` if the body is not sent as JSON |
 | `GET /transfers/{id}` | `200`, the transfer | `404`, or `400` if the id is not a number |
 | `PATCH /transfers/{id}/cancel` | `200`, the cancelled transfer | `404`, `409`, or `400` if the id is not a number |
 | `GET /customers/{id}/transfers` | `200`, an array of transfers | `404`, or `400` for a bad `status` or id |
 | `GET /health` | `200`, `{"status":"ok"}` | `503` |
-
-Every endpoint in the table answers `503` when the database cannot be reached or a query times out (see below).
 
 Request body of `POST /transfers`:
 
@@ -138,34 +141,38 @@ Request body of `POST /transfers`:
 Response:
 
 ```json
-{"id":1,"customerId":1,"recipientId":1,"amount":100.00,"fee":3.00,"total":103.00,"status":"PENDING","createdAt":"2026-12-09T23:33:22.278041Z"}
+{"id":11,"customerId":1,"recipientId":1,"amount":100.00,"fee":3.00,"total":103.00,"status":"PENDING","createdAt":"2026-12-09T23:33:22.278041Z"}
 ```
 
-Only a `PENDING` transfer can be cancelled. Cancelling a transfer that does not exist is a `404`. Cancelling one that exists but is `PAID`, `FAILED` or already `CANCELLED` is a `409`, and the message gives its current status.
+- Only a `PENDING` transfer can be cancelled. Cancelling a `PAID`, `FAILED` or `CANCELLED` one is a `409` that gives its current status.
+- The list is newest first, and `[]` if the customer has no transfers.
+- The optional `status` parameter must be exactly `PENDING`, `PAID`, `FAILED` or `CANCELLED`. Anything else, including an empty value, is a `400` that lists the allowed values.
 
-`GET /customers/{id}/transfers` returns that customer's transfers, newest first, and `[]` if there are none. The optional `status` parameter filters them. It must be exactly `PENDING`, `PAID`, `FAILED` or `CANCELLED` (case-sensitive); anything else, including an empty value, is a `400` that lists the allowed values.
+</details>
 
-Errors raised inside Spring MVC use the `{status, error, message}` shape. A few container-level cases (TRACE requests and malformed URL encoding such as `/transfers/%2F`) are answered by Spring Boot or Tomcat before the application and use their own formats.
+<details>
+<summary>Error format</summary>
 
-Example:
+Errors raised inside Spring MVC have one JSON shape:
 
 ```json
 {"status":400,"error":"Bad Request","message":"amount must be between 10.00 and 1000.00"}
 ```
 
-An unexpected error is a `500` with a generic message, and the cause is only logged.
+A few container-level cases (TRACE requests and malformed URL encoding such as `/transfers/%2F`) are answered by Spring Boot or Tomcat before the application and use their own formats.
 
-## Health and database outages
+An unexpected error is a `500` with a generic message; the cause is only logged.
+
+</details>
+
+<details>
+<summary>Health, database outages and timeouts</summary>
 
 `GET /health` runs `SELECT 1` against the database.
 
-When the database cannot be reached or a query times out, the response is:
+Every endpoint that uses the database answers `503`, with the message `service temporarily unavailable: database is not reachable`, when the database cannot be reached or a query times out. The cause is logged as a warning and not sent to the client.
 
-```json
-{"status":503,"error":"Service Unavailable","message":"service temporarily unavailable: database is not reachable"}
-```
-
-The cause is logged as a warning and is not sent to the client. A `503` from creating or cancelling a transfer does not prove that nothing was written, because the connection can be lost after the database has committed. This is why an `Idempotency-Key` is listed under "What I would do next".
+A `503` from creating or cancelling a transfer does not prove that nothing was written, because the connection can be lost after the database has committed.
 
 The timeouts are set in `application.yaml`:
 
@@ -176,23 +183,22 @@ The timeouts are set in `application.yaml`:
 | `...hikari.data-source-properties.socketTimeout` | 10 s | Waiting for a reply on an open connection |
 | `spring.jdbc.template.query-timeout` | 5 s | One query |
 
-There are no retries and no circuit breaker. These are limits on single steps, not on a whole request: a stopped database gives a `503` in about 3 seconds, but a frozen or paused one can take about 5 seconds to answer, because the pool spends its default 5-second validation timeout checking an open connection.
+These limit single steps, not a whole request. A stopped database gives a `503` in about 3 seconds, but a paused one can take about 5, because the pool spends its default 5-second validation timeout checking an open connection.
 
-## Database
+</details>
 
-Three tables, `customers`, `recipients` and `transfers`, defined in `sql/schema.sql`.
+<details>
+<summary>Database tables, constraints, indexes and seed data</summary>
 
-Money is `NUMERIC(12,2)`.
+Three tables, `customers`, `recipients` and `transfers`, defined in `sql/schema.sql`. Money is `NUMERIC(12,2)`, and ids are generated by the database.
 
 Constraints on `transfers`:
 
 - `amount` between 10.00 and 1000.00.
-- `fee` at least 2.00. The 3% rate itself is not checked by the database.
+- `fee` at least 2.00. The 3% rate is not checked by the database.
 - `total = amount + fee`.
 - `status` is one of `PENDING`, `PAID`, `FAILED`, `CANCELLED`.
-- A composite foreign key `(recipient_id, customer_id)`, so a transfer cannot use another customer's recipient.
-
-Indexes:
+- A composite foreign key `(recipient_id, customer_id)` to `recipients`.
 
 | Index | Purpose |
 | --- | --- |
@@ -205,76 +211,114 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 - All four statuses.
 - Pending transfers both older and newer than 1 hour.
 - Transfers in the current month and in earlier months.
-- The minimum fee, a plain 3% fee, the USD 30.00 maximum fee and half-up rounding.
+- The minimum fee, a plain 3% fee, the USD 30.00 maximum fee and a fee that needs rounding.
 - A customer with no transfers.
 
-`sql/queries.sql` holds three queries to run by hand. It is not loaded automatically. With Compose running (use your own user and database name if you changed them in `.env`):
+</details>
+
+<details>
+<summary>Reporting queries and how to run them</summary>
+
+`sql/queries.sql` is run by hand and is not loaded automatically. It answers:
+
+- (a) Which transfers have been `PENDING` for more than 1 hour, with customer and recipient names, oldest first.
+- (b) Each customer's total amount and total fees for this month, highest first.
+- (c) Which customers have never sent a transfer.
+
+With Compose running (change the user and database name if you changed them in `.env`):
 
 ```sh
 docker compose exec -T db psql -U transfers -d transfers < sql/queries.sql
 ```
 
-PowerShell does not support `<`, so pipe the file instead:
+PowerShell does not support `<`:
 
 ```powershell
 Get-Content sql/queries.sql | docker compose exec -T db psql -U transfers -d transfers
 ```
 
-The queries:
+</details>
 
-- (a) Transfers that have been `PENDING` for more than 1 hour, with customer and recipient names, oldest first.
-- (b) Each customer's total amount and total fees for this month, highest first.
-- (c) Customers who have never sent a transfer.
+<details>
+<summary>Environment variables and running without Compose</summary>
 
-## Design decisions
+Compose reads these from `.env`, which is not committed. Change the example password for anything beyond local use.
 
-- Plain SQL via `JdbcClient` instead of JPA: the domain is small, and I want the SQL for money operations to be visible.
-- Status is `VARCHAR` plus a `CHECK`, not a Postgres `ENUM` type: the list of values is easier to change. The `TransferStatus` enum mirrors it.
-- The fee rules are configuration (`TransferRules`), and `sql/schema.sql` repeats the minimum amount, maximum amount and minimum fee as `CHECK` constraints, so they must be changed together (the fee rate is not in the schema).
-- Cancel is one atomic `UPDATE ... WHERE status = 'PENDING'`, so there is no gap between checking the status and changing it. Only when no row changes is the transfer read, to choose between `404` and `409`.
-- The monthly totals use a half-open range (`>=` start, `<` next month's start) with the end calculated by `date_add` in Harare time, so every instant of the month is counted exactly once whatever the session time zone is.
-- A custom `/health` that checks the database, instead of Actuator: one small endpoint is all I need.
-- Timeouts, with no retries or circuit breaker: the only dependency is one database.
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `POSTGRES_DB` | yes | Database name |
+| `POSTGRES_USER` | yes | Database user |
+| `POSTGRES_PASSWORD` | yes | Database password |
+| `SPRINGDOC_API_DOCS_ENABLED` | no (`true`) | `false` turns off the OpenAPI spec |
+| `SPRINGDOC_SWAGGER_UI_ENABLED` | no (`true`) | `false` turns off Swagger UI |
 
-## Assumptions
+In production, set both `SPRINGDOC` variables to `false`, or put the docs behind authentication.
 
-- Fees are rounded half up to 2 decimals.
-- Amounts with more than two decimal places are rejected, not rounded. The service does this, because `NUMERIC(12,2)` would round them silently. Trailing zeros do not count, so `100.500` is accepted.
-- "This month" means the current calendar month in Harare time (`Africa/Harare`):
-  - Start: `date_trunc('month', now(), 'Africa/Harare')`.
-  - End (not included): `date_add(<start>, interval '1 month', 'Africa/Harare')`.
-  - A plain `+ interval '1 month'` is not used, because it does the month arithmetic in the session time zone and would drop the last day of the month (December's, for example) in a UTC session.
-  - `date_add` needs PostgreSQL 16 or later. The project uses `postgres:16-alpine`.
-- Monthly totals include only `PENDING` and `PAID` transfers, because `FAILED` and `CANCELLED` transfers did not move money. This is a single `WHERE` line in `sql/queries.sql`, so it is easy to change.
-- An unknown customer or recipient in `POST /transfers` is a `400`, not a `404`: the resource in the URL exists, and the request body is wrong. The same applies to a recipient that belongs to another customer.
-- A fractional `customerId` or `recipientId` is rejected, not truncated.
-- The currency is USD only.
-- Any database outage returns `503`, on every endpoint that uses the database.
-- IDs are generated by the database.
+Compose passes the first three to the API as `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`. Set those to run the application against your own database.
 
-## What is not finished
+The app can also run against a throwaway PostgreSQL container (Docker must be running). In PowerShell:
 
-- [x] Fee calculator
-- [x] Create and fetch a transfer, with tests
-- [x] Cancel and list transfers, with tests
-- [x] `/health`, database outage handling, timeouts and Swagger UI
-- [x] Docker image and Docker Compose
-- [x] CI: tests and image build on every push and pull request
-- [x] CI: image vulnerability scan and Compose smoke test
+```powershell
+.\mvnw.cmd spring-boot:test-run
+```
 
-## What I would do next
+In a POSIX shell:
 
-In priority order:
+```sh
+./mvnw spring-boot:test-run
+```
 
-1. Authentication: take the customer identity from a token and only let customers view or cancel their own transfers. The API trusts `customerId` from the request.
-2. `Idempotency-Key` on `POST /transfers`, so retries after a dropped connection do not create duplicates.
-3. An append-only transfer status history table, written in the same transaction as each status change.
-4. Flyway migrations for safe schema changes, and moving fees and limits into a table.
-5. KYC and payout details: verification status, payout method and normalised phone numbers. I would deliberately leave out national ID numbers, as they are sensitive data.
-6. Other source currencies: store the source currency, source amount and FX rate on each transfer.
-7. Mutation testing (PIT), starting with the fee calculator.
-8. Pagination: there is no pagination, so the list endpoint returns all of a customer's transfers.
-9. Dependabot, to keep the actions and Maven dependencies up to date.
-10. An SBOM for each image, to record what it contains.
-11. Base images pinned by digest and updated automatically, so a rebuilt tag cannot change a build unnoticed.
-12. Publishing the image to a container registry.
+That database has the schema but no seed data.
+
+</details>
+
+<details>
+<summary>Container setup</summary>
+
+- A JDK image builds the jar, and a JRE image runs it as a non-root user.
+- The Java images are pinned to exact version tags; PostgreSQL is `postgres:16-alpine`.
+- The API starts once the database is healthy. `sql/schema.sql` and `sql/seed.sql` load only when the data volume is empty, so run `docker compose down -v` after changing them or the `POSTGRES_*` values. `docker compose down` stops the service and keeps the data.
+- The database port is not published to the host.
+- The API has a 512 MB memory limit, and the Java heap may use up to 75% of it. The database has no limit.
+- The API's filesystem is read-only apart from `/tmp`, all Linux capabilities are dropped and `no-new-privileges` is set.
+
+</details>
+
+<details>
+<summary>Continuous integration</summary>
+
+`.github/workflows/ci.yml` runs on every push and pull request, with read-only repository access and no secrets of its own. A newer push to the same branch or pull request cancels the run it replaces, and every job has a time limit.
+
+| Job | What it does |
+| --- | --- |
+| `test` | Runs `./mvnw -B verify` |
+| `image` | After `test`: builds the image and scans it with Trivy. Nothing is pushed |
+| `smoke` | After `test`: starts the Compose stack with `.env.example`, then expects `200` from `/health`, `201` for a valid transfer and `400` for an invalid amount. Logs are printed and the stack removed even if a step fails |
+
+- The Trivy scan **fails the job on any HIGH or CRITICAL vulnerability that has a fix available**, in the base image or in a Maven dependency. Unfixed ones are ignored, so a newly published fix can fail a build with no code change.
+- To make the scan report-only, set `exit-code: "0"` in the `image` job.
+- CI installs the Trivy binary, whose download is checked by checksum but not by signature.
+- The runtime image runs `apk upgrade`, which trades reproducible builds for patched Alpine packages: two builds of the same commit can contain different package versions.
+
+</details>
+
+<details>
+<summary>Test classes</summary>
+
+| Class | What it covers |
+| --- | --- |
+| `TransfersApplicationTests` | The Spring context loads |
+| `FeeCalculatorTest` | The fees in the brief, rounding, the minimum fee, configured values and invalid amounts |
+| `TransferApiTest` | Create, fetch, cancel and list, ten simultaneous cancels, amount limits, invalid input and the error shape |
+| `ApiExceptionHandlerTest` | The message for a path or parameter value of the wrong type |
+| `SchemaConstraintsTest` | The database rejects rows that break the `transfers` constraints |
+| `MonthBoundaryTest` | The month starts and ends in Harare time, not the session time zone |
+| `HealthTest` | `/health` is `200` when the database answers |
+| `DatabaseOutageTest` | Database exceptions become a `503` with no internal details (faked failures) |
+| `UnreachableDatabaseTest` | With nothing listening on the database port, `/health` is a `503` within 10 seconds |
+| `DatabaseTimeoutsTest` | The timeouts reach the pool, the driver and `JdbcClient` |
+| `ApiDocumentationTest` | The OpenAPI spec lists the five paths and Swagger UI is served |
+
+The test database is built from `sql/schema.sql`. The seed data and queries are not covered by these tests. `MonthBoundaryTest` uses a copy of the month range in `sql/queries.sql`, so change the two together.
+
+</details>
