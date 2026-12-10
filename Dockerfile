@@ -11,6 +11,9 @@ RUN ./mvnw -B -DskipTests package
 # Runtime stage: a JRE and the jar, run as a non-root user.
 FROM eclipse-temurin:21.0.13.1_2-jre-alpine-3.24
 WORKDIR /app
+# Installs fixed Alpine packages that the base image has not picked up yet.
+# The trade-off: the build is not bit-for-bit reproducible.
+RUN apk upgrade --no-cache
 RUN addgroup -S -g 10001 app && adduser -S -u 10001 -G app app
 COPY --from=build /build/target/transfers-*.jar app.jar
 USER app
