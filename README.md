@@ -101,6 +101,22 @@ There are 98 tests:
 
 The test database is built from `sql/schema.sql`. The seed data and queries are not covered by tests. The month-end test uses a copy of the range in `sql/queries.sql`, so the two must be changed together.
 
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every push and pull request, with read-only repository access and no secrets of its own. A newer push to the same branch cancels the run it replaces, and every job has a time limit.
+
+| Job | What it does |
+| --- | --- |
+| `test` | Runs `./mvnw -B verify` |
+| `image` | After `test`: builds the image and scans it with Trivy. Nothing is pushed |
+| `smoke` | After `test`: starts the Compose stack from a clean checkout with `.env.example`, then expects `200` from `/health`, `201` for a valid transfer and `400` for an invalid amount. The logs are printed and the stack removed even if a step fails |
+
+The Trivy scan **fails the job on any HIGH or CRITICAL vulnerability that has a fix available**, in the base image or in a Maven dependency. Vulnerabilities with no fix yet are ignored. A newly published vulnerability can therefore fail a build with no code change. To make the scan report-only, set `exit-code: "0"` in the `image` job.
+
+CI installs the Trivy binary, whose download is checked by checksum but not by signature.
+
+The runtime image runs `apk upgrade`, which trades reproducible builds for patched Alpine packages: two builds of the same commit can contain different package versions.
+
 ## API
 
 | Request | Success | Errors |
@@ -243,7 +259,8 @@ The queries:
 - [x] Cancel and list transfers, with tests
 - [x] `/health`, database outage handling, timeouts and Swagger UI
 - [x] Docker image and Docker Compose
-- [x] CI: `.github/workflows/ci.yml` runs `./mvnw -B verify` and then builds the image on every push and pull request
+- [x] CI: tests and image build on every push and pull request
+- [ ] CI: the image scan and the smoke test are in the workflow but have not yet run on GitHub
 
 ## What I would do next
 
@@ -257,3 +274,7 @@ In priority order:
 6. Other source currencies: store the source currency, source amount and FX rate on each transfer.
 7. Mutation testing (PIT), starting with the fee calculator.
 8. Pagination: there is no pagination, so the list endpoint returns all of a customer's transfers.
+9. Dependabot, to keep the actions and Maven dependencies up to date.
+10. An SBOM for each image, to record what it contains.
+11. Base images pinned by digest and updated automatically, so a rebuilt tag cannot change a build unnoticed.
+12. Publishing the image to a container registry.
