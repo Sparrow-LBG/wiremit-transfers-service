@@ -2,7 +2,7 @@
 
 A first version of a transfers service: customers send USD to saved recipients, with a 3% fee (minimum USD 2.00), amounts between USD 10 and USD 1,000.
 
-So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers, with a health check and Swagger UI. The Docker setup and CI are not built yet.
+So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers, with a health check and Swagger UI. It runs with Docker Compose, and there is a GitHub Actions workflow that has not yet run on GitHub.
 
 ## My focus
 
@@ -19,36 +19,73 @@ I am not building a UI. Swagger UI is the way to try the API.
 - Spring JDBC (`JdbcClient`, no JPA)
 - springdoc-openapi 3.2.1 (Swagger UI)
 - Testcontainers (PostgreSQL, `postgres:16-alpine`)
+- Docker and Docker Compose
 
 ## How to run
 
-TODO: `docker compose up` (one command). There is no Compose file yet.
+You need Docker with Compose, and port 8080 free.
 
-For now, the app can be run against a throwaway PostgreSQL container (Docker must be running):
-
-```powershell
-.\mvnw.cmd spring-boot:test-run
+```sh
+cp .env.example .env        # then change POSTGRES_PASSWORD
+docker compose up --build
 ```
 
-It listens on port 8080:
+This builds the API image and starts it with PostgreSQL. The API starts once the database is healthy, and a new database is loaded with `sql/schema.sql` and `sql/seed.sql`. The database port is not published to the host.
 
 - Swagger UI: <http://localhost:8080/swagger-ui.html>
 - OpenAPI spec: <http://localhost:8080/v3/api-docs>
 - Health check: <http://localhost:8080/health>
 
-The database starts with the schema but no data (`sql/seed.sql` is not loaded), so insert a customer and a recipient before creating a transfer.
+### Stop and reset
 
-Note for when it exists: the database init scripts only run on an empty volume, so `docker compose down -v` is needed to reset the data.
+```sh
+docker compose down         # stop, keeping the data
+docker compose down -v      # stop and delete the data
+```
+
+The database init scripts only run on an empty volume. To reseed, or after changing the schema, the seed data or the `POSTGRES_*` values, run `docker compose down -v` and start again.
+
+### Environment variables
+
+Compose reads these from `.env`, which is not committed.
+
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `POSTGRES_DB` | yes | Database name |
+| `POSTGRES_USER` | yes | Database user |
+| `POSTGRES_PASSWORD` | yes | Database password |
+| `SPRINGDOC_API_DOCS_ENABLED` | no (`true`) | `false` turns off the OpenAPI spec |
+| `SPRINGDOC_SWAGGER_UI_ENABLED` | no (`true`) | `false` turns off Swagger UI |
+
+Compose passes the first three to the API as `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME` and `SPRING_DATASOURCE_PASSWORD`. Set those directly to run the application without Compose.
+
+**Swagger in production:** set both `SPRINGDOC` variables to `false`, or put the docs behind authentication.
+
+### Container setup
+
+- Two build stages: a JDK image builds the jar, and a JRE image runs it as a non-root user. Image tags for Java are exact versions; PostgreSQL is `postgres:16-alpine`.
+- The API has a 512 MB memory limit, and the Java heap may use up to 75% of it. The database has no limit.
+- The API's filesystem is read-only apart from `/tmp`, all Linux capabilities are dropped and `no-new-privileges` is set.
+
+### Without Compose
+
+The app can also run against a throwaway PostgreSQL container (Docker must be running):
+
+```powershell
+.\mvnw.cmd spring-boot:test-run
+```
+
+This database starts with the schema but no data, so insert a customer and a recipient before creating a transfer.
 
 ## How to run the tests
 
 Docker must be running, because the tests start PostgreSQL with Testcontainers.
 
-```powershell
-.\mvnw.cmd test
+```sh
+./mvnw verify               # PowerShell: .\mvnw.cmd verify
 ```
 
-There are 98 tests so far:
+There are 98 tests:
 
 - `TransfersApplicationTests` (1): the Spring context loads.
 - `MonthBoundaryTest` (4): the start and the exclusive end of the month are taken in Harare time, not the session time zone.
@@ -155,7 +192,19 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 - The minimum fee, a plain 3% fee, the USD 30.00 maximum fee and half-up rounding.
 - A customer with no transfers.
 
-`sql/queries.sql` holds three queries to run by hand. It is not loaded automatically, and the Compose file, once added, will not load it either.
+`sql/queries.sql` holds three queries to run by hand. It is not loaded automatically. With Compose running (use your own user and database name if you changed them in `.env`):
+
+```sh
+docker compose exec -T db psql -U transfers -d transfers < sql/queries.sql
+```
+
+PowerShell does not support `<`, so pipe the file instead:
+
+```powershell
+Get-Content sql/queries.sql | docker compose exec -T db psql -U transfers -d transfers
+```
+
+The queries:
 
 - (a) Transfers that have been `PENDING` for more than 1 hour, with customer and recipient names, oldest first.
 - (b) Each customer's total amount and total fees for this month, highest first.
@@ -193,8 +242,8 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 - [x] Create and fetch a transfer, with tests
 - [x] Cancel and list transfers, with tests
 - [x] `/health`, database outage handling, timeouts and Swagger UI
-- [ ] Docker
-- [ ] CI
+- [x] Docker image and Docker Compose
+- [ ] CI: `.github/workflows/ci.yml` runs `./mvnw -B verify` and then builds the image on every push and pull request. It passes `actionlint`, but has not yet run on GitHub
 
 ## What I would do next
 
