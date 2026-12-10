@@ -1,6 +1,19 @@
 spring:
   application:
     name: transfers
+  # The url, username and password are not here: they come from the environment.
+  datasource:
+    hikari:
+      # Milliseconds to wait for a connection from the pool.
+      connection-timeout: 3000
+      # Handed to the PostgreSQL driver, which reads both in seconds.
+      data-source-properties:
+        connectTimeout: 3
+        socketTimeout: 10
+  jdbc:
+    template:
+      # Below socketTimeout, so a slow query is cancelled before the connection is given up.
+      query-timeout: 5s
   jackson:
     deserialization:
       # Otherwise "customerId": 1.9 is silently read as 1.
