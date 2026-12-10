@@ -2,13 +2,13 @@
 
 A first version of a transfers service: customers send USD to saved recipients, with a 3% fee (minimum USD 2.00), amounts between USD 10 and USD 1,000.
 
-So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers. The health check, Swagger UI, Docker setup and CI are not built yet.
+So far the repo holds the database schema, seed data, reporting queries and a Spring Boot application that can create, fetch, cancel and list transfers, with a health check and Swagger UI. The Docker setup and CI are not built yet.
 
 ## My focus
 
 I am focusing on backend and DevOps, my strongest areas: validation, data integrity, tests, Docker and CI.
 
-I am not building a UI. Swagger UI will be the way to try the API (TODO: not added yet).
+I am not building a UI. Swagger UI is the way to try the API.
 
 ## Tech stack
 
@@ -17,6 +17,7 @@ I am not building a UI. Swagger UI will be the way to try the API (TODO: not add
 - Maven, with the wrapper
 - PostgreSQL
 - Spring JDBC (`JdbcClient`, no JPA)
+- springdoc-openapi 3.2.1 (Swagger UI)
 - Testcontainers (PostgreSQL, `postgres:16-alpine`)
 
 ## How to run
@@ -29,7 +30,13 @@ For now, the app can be run against a throwaway PostgreSQL container (Docker mus
 .\mvnw.cmd spring-boot:test-run
 ```
 
-It listens on port 8080. The database starts with the schema but no data (`sql/seed.sql` is not loaded), so insert a customer and a recipient before creating a transfer.
+It listens on port 8080:
+
+- Swagger UI: <http://localhost:8080/swagger-ui.html>
+- OpenAPI spec: <http://localhost:8080/v3/api-docs>
+- Health check: <http://localhost:8080/health>
+
+The database starts with the schema but no data (`sql/seed.sql` is not loaded), so insert a customer and a recipient before creating a transfer.
 
 Note for when it exists: the database init scripts only run on an empty volume, so `docker compose down -v` is needed to reset the data.
 
@@ -41,7 +48,7 @@ Docker must be running, because the tests start PostgreSQL with Testcontainers.
 .\mvnw.cmd test
 ```
 
-There are 84 tests so far:
+There are 98 tests so far:
 
 - `TransfersApplicationTests` (1): the Spring context loads.
 - `MonthBoundaryTest` (4): the start and the exclusive end of the month are taken in Harare time, not the session time zone.
@@ -49,6 +56,11 @@ There are 84 tests so far:
 - `ApiExceptionHandlerTest` (3): the message for a path or parameter value of the wrong type.
 - `TransferApiTest` (49): creating, fetching, cancelling and listing transfers, ten simultaneous cancels, the amount limits, invalid input (no row is inserted) and the error shape.
 - `SchemaConstraintsTest` (7): the database itself rejects rows that break the `transfers` constraints.
+- `HealthTest` (1): `/health` is `200` when the database answers.
+- `DatabaseOutageTest` (6): every endpoint turns each of the three database exceptions into a `503` with no internal details. The failures are faked.
+- `UnreachableDatabaseTest` (1): with nothing listening on the database port, `/health` is a `503` within 10 seconds.
+- `DatabaseTimeoutsTest` (4): the timeouts reach the pool, the driver and `JdbcClient`.
+- `ApiDocumentationTest` (2): the OpenAPI spec lists the five paths and Swagger UI is served.
 
 The test database is built from `sql/schema.sql`. The seed data and queries are not covered by tests. The month-end test uses a copy of the range in `sql/queries.sql`, so the two must be changed together.
 
@@ -60,6 +72,9 @@ The test database is built from `sql/schema.sql`. The seed data and queries are 
 | `GET /transfers/{id}` | `200`, the transfer | `404`, or `400` if the id is not a number |
 | `PATCH /transfers/{id}/cancel` | `200`, the cancelled transfer | `404`, `409`, or `400` if the id is not a number |
 | `GET /customers/{id}/transfers` | `200`, an array of transfers | `404`, or `400` for a bad `status` or id |
+| `GET /health` | `200`, `{"status":"ok"}` | `503` |
+
+Every endpoint in the table answers `503` when the database cannot be reached or a query times out (see below).
 
 Request body of `POST /transfers`:
 
@@ -86,6 +101,29 @@ Example:
 ```
 
 An unexpected error is a `500` with a generic message, and the cause is only logged.
+
+## Health and database outages
+
+`GET /health` runs `SELECT 1` against the database.
+
+When the database cannot be reached or a query times out, the response is:
+
+```json
+{"status":503,"error":"Service Unavailable","message":"service temporarily unavailable: database is not reachable"}
+```
+
+The cause is logged as a warning and is not sent to the client. A `503` from creating or cancelling a transfer does not prove that nothing was written, because the connection can be lost after the database has committed. This is why an `Idempotency-Key` is listed under "What I would do next".
+
+The timeouts are set in `application.yaml`:
+
+| Setting | Value | Limits |
+| --- | --- | --- |
+| `spring.datasource.hikari.connection-timeout` | 3 s | Waiting for a connection from the pool |
+| `...hikari.data-source-properties.connectTimeout` | 3 s | Opening a connection to PostgreSQL |
+| `...hikari.data-source-properties.socketTimeout` | 10 s | Waiting for a reply on an open connection |
+| `spring.jdbc.template.query-timeout` | 5 s | One query |
+
+There are no retries and no circuit breaker. These are limits on single steps, not on a whole request: a stopped database gives a `503` in about 3 seconds, but a frozen or paused one can take about 5 seconds to answer, because the pool spends its default 5-second validation timeout checking an open connection.
 
 ## Database
 
@@ -130,8 +168,8 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 - The fee rules are configuration (`TransferRules`), and `sql/schema.sql` repeats the minimum amount, maximum amount and minimum fee as `CHECK` constraints, so they must be changed together (the fee rate is not in the schema).
 - Cancel is one atomic `UPDATE ... WHERE status = 'PENDING'`, so there is no gap between checking the status and changing it. Only when no row changes is the transfer read, to choose between `404` and `409`.
 - The monthly totals use a half-open range (`>=` start, `<` next month's start) with the end calculated by `date_add` in Harare time, so every instant of the month is counted exactly once whatever the session time zone is.
-- A custom `/health` that checks the database, instead of Actuator: one small endpoint is all I need. (planned)
-- Timeouts, with no retries or circuit breaker: the only dependency is one database. (planned)
+- A custom `/health` that checks the database, instead of Actuator: one small endpoint is all I need.
+- Timeouts, with no retries or circuit breaker: the only dependency is one database.
 
 ## Assumptions
 
@@ -146,6 +184,7 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 - An unknown customer or recipient in `POST /transfers` is a `400`, not a `404`: the resource in the URL exists, and the request body is wrong. The same applies to a recipient that belongs to another customer.
 - A fractional `customerId` or `recipientId` is rejected, not truncated.
 - The currency is USD only.
+- Any database outage returns `503`, on every endpoint that uses the database.
 - IDs are generated by the database.
 
 ## What is not finished
@@ -153,7 +192,7 @@ Seed data (`sql/seed.sql`): 4 customers, 4 recipients and 10 transfers, all fake
 - [x] Fee calculator
 - [x] Create and fetch a transfer, with tests
 - [x] Cancel and list transfers, with tests
-- [ ] `/health` and Swagger UI
+- [x] `/health`, database outage handling, timeouts and Swagger UI
 - [ ] Docker
 - [ ] CI
 
